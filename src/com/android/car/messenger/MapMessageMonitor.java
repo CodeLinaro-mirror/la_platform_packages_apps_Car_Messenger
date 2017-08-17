@@ -35,15 +35,14 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
-import android.media.Ringtone;
-import android.media.RingtoneManager;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.provider.ContactsContract;
 import android.provider.Settings;
 import android.support.annotation.Nullable;
-import android.telecom.PhoneAccount;
+import android.text.TextUtils;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -93,8 +92,9 @@ class MapMessageMonitor {
     private final Map<MessageKey, MapMessage> mMessages = new HashMap<>();
     private final Map<SenderKey, NotificationInfo> mNotificationInfos = new HashMap<>();
     private final TTSHelper mTTSHelper;
-    private final Ringtone mNotificationTone;
     private final HashMap<String, Boolean> mReplyFeatureMap = new HashMap<>();
+    private final AudioManager mAudioManager;
+    private final AudioManager.OnAudioFocusChangeListener mNoOpAFChangeListener = (f) -> {};
 
     MapMessageMonitor(Context context) {
         mContext = context;
@@ -104,9 +104,7 @@ class MapMessageMonitor {
                 (NotificationManager) mContext.getSystemService(Context.NOTIFICATION_SERVICE);
         mTTSHelper = new TTSHelper(mContext);
 
-        // Fetch default notification ringtone.
-        Uri notificationUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-        mNotificationTone = RingtoneManager.getRingtone(mContext, notificationUri);
+        mAudioManager = (AudioManager) mContext.getSystemService(Context.AUDIO_SERVICE);
     }
 
     public boolean isPlaying() {
@@ -146,10 +144,6 @@ class MapMessageMonitor {
             mNotificationInfos.put(senderKey, notificationInfo);
         }
         notificationInfo.mMessageKeys.add(messageKey);
-        // Play notification when handling new message, if not muted.
-        if (!notificationInfo.muted) {
-            mNotificationTone.play();
-        }
         updateNotificationFor(senderKey, notificationInfo);
     }
 
@@ -157,23 +151,29 @@ class MapMessageMonitor {
             ContactsContract.PhoneLookup._ID
     };
 
-    private static int getContactIdFromNumber(ContentResolver cr, String number) {
-        if (number == null || number.isEmpty()) {
+    private static int getContactIdFromName(ContentResolver cr, String name) {
+        if (DBG) {
+            Log.d(TAG, "getting contactId for: " + name);
+        }
+        if (TextUtils.isEmpty(name)) {
             return 0;
         }
 
-        Uri uri = Uri.withAppendedPath(
-                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                Uri.encode(number));
-        Cursor cursor = cr.query(uri, CONTACT_ID, null, null, null);
+        String[] mSelectionArgs = { name };
 
+        Cursor cursor =
+                cr.query(
+                        ContactsContract.Contacts.CONTENT_URI,
+                        CONTACT_ID,
+                        ContactsContract.Contacts.DISPLAY_NAME_PRIMARY + " LIKE ?",
+                        mSelectionArgs,
+                        null);
         try {
             if (cursor != null && cursor.moveToFirst()) {
                 int id = cursor.getInt(cursor.getColumnIndex(ContactsContract.PhoneLookup._ID));
                 return id;
             }
-        }
-        finally {
+        } finally {
             if (cursor != null) {
                 cursor.close();
             }
@@ -191,11 +191,9 @@ class MapMessageMonitor {
         long lastReceivedTimeMs =
                 mMessages.get(notificationInfo.mMessageKeys.getLast()).getReceivedTimeMs();
 
-        String phoneNumber = notificationInfo.mSenderContactUri.substring(
-                (PhoneAccount.SCHEME_TEL + ":").length());
         Uri photoUri = ContentUris.withAppendedId(
-                ContactsContract.Contacts.CONTENT_URI, getContactIdFromNumber(
-                        mContext.getContentResolver(), phoneNumber));
+                ContactsContract.Contacts.CONTENT_URI, getContactIdFromName(
+                        mContext.getContentResolver(), notificationInfo.mSenderName));
         if (DBG) {
             Log.d(TAG, "start Glide loading... " + photoUri);
         }
@@ -223,7 +221,7 @@ class MapMessageMonitor {
                             LetterTileDrawable letterTileDrawable =
                                     new LetterTileDrawable(mContext.getResources());
                             letterTileDrawable.setContactDetails(
-                                    notificationInfo.mSenderName, phoneNumber);
+                                    notificationInfo.mSenderName, notificationInfo.mSenderName);
                             letterTileDrawable.setIsCircular(true);
                             bitmap = letterTileDrawable.toBitmap(
                                     mContext.getResources().getDimensionPixelSize(
@@ -237,8 +235,6 @@ class MapMessageMonitor {
 
                         Notification.Builder builder = new Notification.Builder(
                                 mContext, NotificationChannel.DEFAULT_CHANNEL_ID)
-                                        .setPriority(Notification.PRIORITY_HIGH)
-                                        .setSound(Settings.System.DEFAULT_NOTIFICATION_URI)
                                         .setContentIntent(LaunchPlayMessageActivityIntent)
                                         .setLargeIcon(bitmap)
                                         .setSmallIcon(R.drawable.ic_message)
@@ -250,6 +246,12 @@ class MapMessageMonitor {
                                         .setDeleteIntent(buildIntentFor(
                                                 MessengerService.ACTION_CLEAR_NOTIFICATION_STATE,
                                                 senderKey, notificationInfo));
+                        if (notificationInfo.muted) {
+                            builder.setPriority(Notification.PRIORITY_MIN);
+                        } else {
+                            builder.setPriority(Notification.PRIORITY_HIGH)
+                                    .setSound(Settings.System.DEFAULT_NOTIFICATION_URI);
+                        }
                         mNotificationManager.notify(
                                 notificationInfo.mNotificationId, builder.build());
                     }
@@ -263,7 +265,17 @@ class MapMessageMonitor {
         intent.putExtra(
                 PlayMessageActivity.EXTRA_SENDER_NAME,
                 notificationInfo.mSenderName);
+        if (!supportsReply(senderKey.mDeviceAddress)) {
+            intent.putExtra(
+                    PlayMessageActivity.EXTRA_REPLY_DIABLED_FLAG,
+                    true);
+        }
         return intent;
+    }
+
+    private boolean supportsReply(String deviceAddress) {
+        return mReplyFeatureMap.containsKey(deviceAddress)
+                && mReplyFeatureMap.get(deviceAddress);
     }
 
     private Notification.Action[] getActionsFor(
@@ -275,8 +287,7 @@ class MapMessageMonitor {
         List<Notification.Action.Builder> builders = new ArrayList<>(ACTION_COUNT);
 
         // show auto reply options of device supports it
-        if (mReplyFeatureMap.containsKey(senderKey.mDeviceAddress)
-                && mReplyFeatureMap.get(senderKey.mDeviceAddress)) {
+        if (supportsReply(senderKey.mDeviceAddress)) {
             Intent replyIntent = getPlayMessageIntent(senderKey, notificationInfo);
             replyIntent.putExtra(PlayMessageActivity.EXTRA_SHOW_REPLY_LIST_FLAG, true);
             PendingIntent autoReplyIntent = PendingIntent.getActivity(
@@ -285,14 +296,18 @@ class MapMessageMonitor {
                     mContext.getString(R.string.action_reply), autoReplyIntent));
         }
 
-        // Optionally add mute.
-        if (!notificationInfo.muted) {
+        // add mute/unmute.
+        if (notificationInfo.muted) {
+            PendingIntent muteIntent = buildIntentFor(MessengerService.ACTION_UNMUTE_CONVERSATION,
+                    senderKey, notificationInfo);
+            builders.add(new Notification.Action.Builder(icon,
+                    mContext.getString(R.string.action_unmute), muteIntent));
+        } else {
             PendingIntent muteIntent = buildIntentFor(MessengerService.ACTION_MUTE_CONVERSATION,
                     senderKey, notificationInfo);
             builders.add(new Notification.Action.Builder(icon,
                     mContext.getString(R.string.action_mute), muteIntent));
         }
-
 
         Notification.Action actions[] = new Notification.Action[builders.size()];
         for (int i = 0; i < builders.size(); i++) {
@@ -331,36 +346,48 @@ class MapMessageMonitor {
         // Insert something like "foo says" before their message content.
         ttsMessages.add(mContext.getString(R.string.tts_sender_says, notificationInfo.mSenderName));
         ttsMessages.add(ttsMessage);
-        mTTSHelper.requestPlay(ttsMessages,
-                new TTSHelper.Listener() {
-                    @Override
-                    public void onTTSStarted() {
-                        Intent intent = new Intent(ACTION_MESSAGE_PLAY_START);
-                        mContext.sendBroadcast(intent);
-                    }
 
-                    @Override
-                    public void onTTSStopped(boolean error) {
-                        Intent intent = new Intent(ACTION_MESSAGE_PLAY_STOP);
-                        mContext.sendBroadcast(intent);
-                        if (error) {
-                            Toast.makeText(mContext, R.string.tts_failed_toast, Toast.LENGTH_SHORT).show();
+        int result = mAudioManager.requestAudioFocus(mNoOpAFChangeListener,
+                // Use the music stream.
+                AudioManager.STREAM_MUSIC,
+                // Request permanent focus.
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+        if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            mTTSHelper.requestPlay(ttsMessages,
+                    new TTSHelper.Listener() {
+                        @Override
+                        public void onTTSStarted() {
+                            Intent intent = new Intent(ACTION_MESSAGE_PLAY_START);
+                            mContext.sendBroadcast(intent);
                         }
-                    }
-                });
+
+                        @Override
+                        public void onTTSStopped(boolean error) {
+                            mAudioManager.abandonAudioFocus(mNoOpAFChangeListener);
+                            Intent intent = new Intent(ACTION_MESSAGE_PLAY_STOP);
+                            mContext.sendBroadcast(intent);
+                            if (error) {
+                                Toast.makeText(mContext, R.string.tts_failed_toast,
+                                        Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
+        } else {
+            Log.w(TAG, "failed to require audio focus.");
+        }
     }
 
     void stopPlayout() {
         mTTSHelper.requestStop();
     }
 
-    void muteConversation(SenderKey senderKey) {
+    void toggleMuteConversation(SenderKey senderKey, boolean mute) {
         NotificationInfo notificationInfo = mNotificationInfos.get(senderKey);
         if (notificationInfo == null) {
             Log.e(TAG, "Unknown senderKey! " + senderKey);
             return;
         }
-        notificationInfo.muted = true;
+        notificationInfo.muted = mute;
         updateNotificationFor(senderKey, notificationInfo);
     }
 

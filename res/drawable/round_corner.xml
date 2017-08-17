@@ -17,7 +17,7 @@
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
        android:shape="rectangle">
 
-    <solid android:color="@color/car_card" />
+    <solid android:color="@color/car_grey_200" />
     <padding
         android:bottom="5dp"
         android:left="5dp"
