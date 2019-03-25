@@ -4,6 +4,7 @@ package com.android.car.messenger;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothMapClient;
 import android.content.ContentResolver;
@@ -50,6 +51,8 @@ import java.util.function.Predicate;
 /** Delegate class responsible for handling messaging service actions */
 public class MessengerDelegate implements BluetoothMonitor.OnBluetoothEventListener {
     private static final String TAG = "CM#MessengerDelegate";
+    // Static user name for building a MessagingStyle.
+    private static final String STATIC_USER_NAME = "STATIC_USER_NAME";
 
     private final Context mContext;
     private BluetoothMapClient mBluetoothMapClient;
@@ -181,7 +184,7 @@ public class MessengerDelegate implements BluetoothMonitor.OnBluetoothEventListe
     }
 
     protected void clearNotifications(SenderKey senderKey) {
-        cleanupMessagesAndNotifications(key -> key.matches(senderKey.getDeviceAddress()));
+        cleanupMessagesAndNotifications(key -> key.equals(senderKey));
     }
 
     private void cleanupMessagesAndNotifications(Predicate<CompositeKey> predicate) {
@@ -245,7 +248,7 @@ public class MessengerDelegate implements BluetoothMonitor.OnBluetoothEventListe
 
         Uri lookupUri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
                 Uri.encode(contactUri));
-        String[] projection = new String[] {ContactsContract.PhoneLookup._ID};
+        String[] projection = new String[]{ContactsContract.PhoneLookup._ID};
 
         try (Cursor cursor = cr.query(lookupUri, projection, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && cursor.isLast()) {
@@ -258,9 +261,8 @@ public class MessengerDelegate implements BluetoothMonitor.OnBluetoothEventListe
         return 0;
     }
 
-    private Notification createNotification(SenderKey senderKey, NotificationInfo notificationInfo,
-            Bitmap bitmap) {
-
+    private Notification createNotification(
+            SenderKey senderKey, NotificationInfo notificationInfo, Bitmap bitmap) {
         String contentText = mContext.getResources().getQuantityString(
                 R.plurals.notification_new_message, notificationInfo.mMessageKeys.size(),
                 notificationInfo.mMessageKeys.size());
@@ -281,11 +283,14 @@ public class MessengerDelegate implements BluetoothMonitor.OnBluetoothEventListe
 
         List<Action> actions = getNotificationActions(senderKey, notificationId, muted);
 
+        Person user = new Person.Builder()
+                .setName(STATIC_USER_NAME)
+                .build();
+        MessagingStyle messagingStyle = new MessagingStyle(user);
         Person sender = new Person.Builder()
                 .setName(senderName)
                 .setUri(notificationInfo.mSenderContactUri)
                 .build();
-        MessagingStyle messagingStyle = new MessagingStyle(sender);
         notificationInfo.mMessageKeys.stream().map(mMessages::get).forEachOrdered(message -> {
             messagingStyle.addMessage(message.getMessageText(), message.getReceiveTime(), sender);
         });
@@ -342,19 +347,21 @@ public class MessengerDelegate implements BluetoothMonitor.OnBluetoothEventListe
         final List<Action> actionList = new ArrayList<>();
 
         // Reply action
-        final String replyString = mContext.getString(R.string.action_reply);
-        PendingIntent replyIntent = createServiceIntent(senderKey, notificationId,
-                MessengerService.ACTION_VOICE_REPLY);
-        actionList.add(
-                new Action.Builder(icon, replyString, replyIntent)
-                        .setSemanticAction(Action.SEMANTIC_ACTION_REPLY)
-                        .setShowsUserInterface(false)
-                        .addRemoteInput(
-                                new RemoteInput.Builder(MessengerService.REMOTE_INPUT_KEY)
-                                        .build()
-                        )
-                        .build()
-        );
+        if (shouldAddReplyAction(senderKey.getDeviceAddress())) {
+            final String replyString = mContext.getString(R.string.action_reply);
+            PendingIntent replyIntent = createServiceIntent(senderKey, notificationId,
+                    MessengerService.ACTION_VOICE_REPLY);
+            actionList.add(
+                    new Action.Builder(icon, replyString, replyIntent)
+                            .setSemanticAction(Action.SEMANTIC_ACTION_REPLY)
+                            .setShowsUserInterface(false)
+                            .addRemoteInput(
+                                    new RemoteInput.Builder(MessengerService.REMOTE_INPUT_KEY)
+                                            .build()
+                            )
+                            .build()
+            );
+        }
 
         // Mark-as-read Action. This will be the callback of Notification Center's "Read" action.
         final String markAsRead = mContext.getString(R.string.action_mark_as_read);
@@ -390,6 +397,16 @@ public class MessengerDelegate implements BluetoothMonitor.OnBluetoothEventListe
         );
 
         return actionList;
+    }
+
+    private boolean shouldAddReplyAction(String deviceAddress) {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) {
+            return false;
+        }
+        BluetoothDevice device = adapter.getRemoteDevice(deviceAddress);
+
+        return mBluetoothMapClient.isUploadingSupported(device);
     }
 
     /**
