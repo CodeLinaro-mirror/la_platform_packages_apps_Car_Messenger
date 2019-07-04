@@ -226,7 +226,7 @@ class MapMessageMonitor {
                                 mContext,
                                 REQUEST_CODE_VOICE_PLATE,
                                 getPlayMessageIntent(senderKey, notificationInfo),
-                                0);
+                                PendingIntent.FLAG_UPDATE_CURRENT);
 
                         Notification.Builder builder = new Notification.Builder(
                                 mContext, NotificationChannel.DEFAULT_CHANNEL_ID)
@@ -286,7 +286,7 @@ class MapMessageMonitor {
             Intent replyIntent = getPlayMessageIntent(senderKey, notificationInfo);
             replyIntent.putExtra(PlayMessageActivity.EXTRA_SHOW_REPLY_LIST_FLAG, true);
             PendingIntent autoReplyIntent = PendingIntent.getActivity(
-                    mContext, REQUEST_CODE_AUTO_REPLY, replyIntent, 0);
+                    mContext, REQUEST_CODE_AUTO_REPLY, replyIntent, PendingIntent.FLAG_UPDATE_CURRENT);
             builders.add(new Notification.Action.Builder(icon,
                     mContext.getString(R.string.action_reply), autoReplyIntent));
         }
