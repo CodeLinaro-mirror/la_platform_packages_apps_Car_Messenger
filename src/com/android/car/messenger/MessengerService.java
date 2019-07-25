@@ -24,7 +24,7 @@ import com.android.car.messenger.log.L;
 
 /** Service responsible for handling SMS messaging events from paired Bluetooth devices. */
 public class MessengerService extends Service {
-    private final static String TAG = "CM#MessengerService";
+    private final static String TAG = "CM.MessengerService";
 
     /* ACTIONS */
     /** Used to start this service at boot-complete. Takes no arguments. */
@@ -233,7 +233,7 @@ public class MessengerService extends Service {
     public void clearNotificationState(Intent intent) {
         final SenderKey senderKey = intent.getParcelableExtra(EXTRA_SENDER_KEY);
         L.d(TAG, "clearNotificationState");
-        mMessengerDelegate.clearNotifications(senderKey);
+        mMessengerDelegate.clearNotifications(key -> key.equals(senderKey));
     }
 
     /**
