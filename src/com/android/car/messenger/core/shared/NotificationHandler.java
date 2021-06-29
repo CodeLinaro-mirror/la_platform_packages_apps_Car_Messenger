@@ -16,8 +16,6 @@
 
 package com.android.car.messenger.core.shared;
 
-import static com.android.car.messenger.core.shared.MessageConstants.EXTRA_ACCOUNT_ID;
-
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
@@ -31,7 +29,6 @@ import com.android.car.messenger.R;
 import com.android.car.messenger.common.Conversation;
 import com.android.car.messenger.core.interfaces.AppFactory;
 import com.android.car.messenger.core.service.MessengerService;
-import com.android.car.messenger.core.util.L;
 import com.android.car.messenger.core.util.VoiceUtil;
 
 /** Useful notification handler for posting messages */
@@ -45,24 +42,17 @@ public class NotificationHandler {
     private NotificationHandler() {}
 
     /** Posts, removes or updates a notification based on a conversation */
-    public static void postOrRemoveNotification(@NonNull Conversation conversation) {
+    public static void postOrRemoveNotification(Conversation conversation) {
         if (conversation.isMuted()) {
-            removeNotification(conversation.getId());
+            removeNotification(conversation);
         } else {
             postNotification(conversation);
         }
     }
 
     /* Posts or updates a notification based on a conversation */
-    private static void postNotification(Conversation conversation) {
-        int userAccountId = conversation.getExtras().getInt(EXTRA_ACCOUNT_ID, 0);
-        if (userAccountId == 0) {
-            L.w(
-                    "posting Notification with null user account id. "
-                            + "Note, reply would likely fail if user account id is not set.");
-        }
-        Conversation tapToReadConversation =
-                VoiceUtil.createTapToReadConversation(conversation, userAccountId);
+    private static void postNotification(@NonNull Conversation conversation) {
+        Conversation tapToReadConversation = VoiceUtil.createTapToReadConversation(conversation);
         Context context = AppFactory.get().getContext();
         NotificationManager notificationManager =
                 context.getSystemService(NotificationManager.class);
@@ -140,11 +130,11 @@ public class NotificationHandler {
         return null;
     }
 
-    /** Removes a notification based on a conversation */
-    public static void removeNotification(@NonNull String conversationId) {
+    /* Removes a notification based on a conversation */
+    private static void removeNotification(@NonNull Conversation conversation) {
         Context context = AppFactory.get().getContext();
         NotificationManager notificationManager =
                 context.getSystemService(NotificationManager.class);
-        notificationManager.cancel(conversationId.hashCode());
+        notificationManager.cancel(conversation.getId().hashCode());
     }
 }
