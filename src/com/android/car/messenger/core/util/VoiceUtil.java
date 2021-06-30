@@ -31,6 +31,7 @@ import static com.android.car.messenger.core.shared.MessageConstants.ACTION_DIRE
 import static com.android.car.messenger.core.shared.MessageConstants.ACTION_MARK_AS_READ;
 import static com.android.car.messenger.core.shared.MessageConstants.ACTION_MUTE;
 import static com.android.car.messenger.core.shared.MessageConstants.ACTION_REPLY;
+import static com.android.car.messenger.core.shared.MessageConstants.EXTRA_ACCOUNT_ID;
 import static com.android.car.messenger.core.shared.MessageConstants.EXTRA_CONVERSATION_KEY;
 
 import android.app.Activity;
@@ -54,6 +55,7 @@ import com.android.car.messenger.common.Conversation.ConversationAction.ActionTy
 import com.android.car.messenger.core.interfaces.AppFactory;
 import com.android.car.messenger.core.models.UserAccount;
 import com.android.car.messenger.core.service.MessengerService;
+import com.android.car.messenger.core.shared.MessageConstants;
 import com.android.car.messenger.core.shared.NotificationHandler;
 
 import java.util.ArrayList;
@@ -62,24 +64,37 @@ import java.util.List;
 /** Voice Util classes for requesting voice interactions and responding to voice actions */
 public class VoiceUtil {
 
+    /** Represents a null user account id */
+    private static final int NULL_ACCOUNT_ID = 0;
+
     private VoiceUtil() {}
 
     /** Requests Voice request to read a conversation */
     public static void voiceRequestReadConversation(
-            @NonNull Activity activity, @NonNull Conversation conversation) {
+            @NonNull Activity activity,
+            @NonNull UserAccount userAccount,
+            @NonNull Conversation conversation) {
+        if (conversation.getMessages().isEmpty()) {
+            L.d("No messages to read from Conversation! Returning.");
+            return;
+        }
         voiceRequestHelper(
                 activity,
                 conversation,
+                userAccount,
                 VOICE_ACTION_READ_CONVERSATION,
                 VOICE_ACTION_READ_NOTIFICATION);
     }
 
     /** Requests Voice request to reply to a conversation */
     public static void voiceRequestReplyConversation(
-            @NonNull Activity activity, @NonNull Conversation conversation) {
+            @NonNull Activity activity,
+            @NonNull UserAccount userAccount,
+            @NonNull Conversation conversation) {
         voiceRequestHelper(
                 activity,
                 conversation,
+                userAccount,
                 VOICE_ACTION_REPLY_CONVERSATION,
                 VOICE_ACTION_REPLY_NOTIFICATION);
     }
@@ -87,10 +102,12 @@ public class VoiceUtil {
     private static void voiceRequestHelper(
             @NonNull Activity activity,
             @NonNull Conversation conversation,
+            @NonNull UserAccount userAccount,
             @NonNull String conversationAction,
             @NonNull String notificationAction) {
         Bundle args = new Bundle();
-        Conversation tapToReadConversation = createTapToReadConversation(conversation);
+        Conversation tapToReadConversation =
+                createTapToReadConversation(conversation, userAccount.getId());
         // use legacy tap to read by default as support for
         // new api using Conversation class is still very limited and very nascent
         StatusBarNotification sbn =
@@ -106,7 +123,7 @@ public class VoiceUtil {
             args.putBundle(KEY_CONVERSATION, tapToReadConversation.toBundle());
         }
 
-        activity.startLocalVoiceInteraction(args);
+        activity.showAssist(args);
     }
 
     /** Requests Voice request to start a generic compose voice interaction */
@@ -116,9 +133,10 @@ public class VoiceUtil {
         bundle.putString(KEY_DEVICE_ADDRESS, userAccount.getIccId());
         bundle.putString(KEY_DEVICE_NAME, userAccount.getName());
         PendingIntent sendIntent =
-                createServiceIntent(ACTION_DIRECT_SEND, /* conversationKey= */ null);
+                createServiceIntent(
+                        ACTION_DIRECT_SEND, /* conversationKey= */ null, userAccount.getId());
         bundle.putParcelable(KEY_SEND_PENDING_INTENT, sendIntent);
-        activity.startLocalVoiceInteraction(bundle);
+        activity.showAssist(bundle);
     }
 
     /**
@@ -133,14 +151,16 @@ public class VoiceUtil {
      *
      * @return new conversation instance with the same data and pending intents for tap to read.
      */
-    public static Conversation createTapToReadConversation(Conversation conversation) {
+    public static Conversation createTapToReadConversation(
+            Conversation conversation, int userAccountId) {
         Context context = AppFactory.get().getContext();
         String conversationKey = conversation.getId();
         Conversation.Builder builder = conversation.toBuilder();
 
         final int replyIcon = R.drawable.car_ui_icon_reply;
         final String replyString = context.getString(R.string.action_reply);
-        PendingIntent replyIntent = createServiceIntent(ACTION_REPLY, conversationKey);
+        PendingIntent replyIntent =
+                createServiceIntent(ACTION_REPLY, conversationKey, userAccountId);
         ConversationAction replyAction =
                 new ConversationAction(
                         ActionType.ACTION_TYPE_REPLY,
@@ -153,7 +173,8 @@ public class VoiceUtil {
 
         final int markAsReadIcon = android.R.drawable.ic_media_play;
         final String markAsReadString = context.getString(R.string.action_mark_as_read);
-        PendingIntent markAsReadIntent = createServiceIntent(ACTION_MARK_AS_READ, conversationKey);
+        PendingIntent markAsReadIntent =
+                createServiceIntent(ACTION_MARK_AS_READ, conversationKey, userAccountId);
         ConversationAction markAsReadAction =
                 new ConversationAction(
                         ActionType.ACTION_TYPE_MARK_AS_READ,
@@ -166,7 +187,7 @@ public class VoiceUtil {
 
         final int muteIcon = R.drawable.car_ui_icon_toggle_mute;
         final String muteString = context.getString(R.string.action_mute);
-        PendingIntent muteIntent = createServiceIntent(ACTION_MUTE, conversationKey);
+        PendingIntent muteIntent = createServiceIntent(ACTION_MUTE, conversationKey, userAccountId);
         ConversationAction muteAction =
                 new ConversationAction(
                         ActionType.ACTION_TYPE_MUTE,
@@ -186,12 +207,13 @@ public class VoiceUtil {
     }
 
     private static PendingIntent createServiceIntent(
-            @NonNull String action, @Nullable String conversationKey) {
+            @NonNull String action, @Nullable String conversationKey, int userAccountId) {
         Context context = AppFactory.get().getContext();
         Bundle bundle = new Bundle();
         if (conversationKey != null) {
             bundle.putString(EXTRA_CONVERSATION_KEY, conversationKey);
         }
+        bundle.putInt(EXTRA_ACCOUNT_ID, userAccountId);
         Intent intent =
                 new Intent(context, MessengerService.class)
                         .setAction(action)
@@ -223,15 +245,19 @@ public class VoiceUtil {
     /** Sends a reply, meant to be used from a caller originating from voice input. */
     public static void voiceReply(Intent intent) {
         final String conversationKey = intent.getStringExtra(EXTRA_CONVERSATION_KEY);
+        final int accountId =
+                intent.getIntExtra(MessageConstants.EXTRA_ACCOUNT_ID, NULL_ACCOUNT_ID);
         final Bundle bundle = RemoteInput.getResultsFromIntent(intent);
-        if (bundle == null) {
-            L.e("Dropping voice reply. Received null bundle!");
+        if (bundle == null || accountId == NULL_ACCOUNT_ID) {
+            L.e("Dropping voice reply. Received null bundle or no user account id in bundle!");
             return;
         }
         final CharSequence message = bundle.getCharSequence(Intent.EXTRA_TEXT);
         L.d("voiceReply: " + message);
         if (!TextUtils.isEmpty(message)) {
-            AppFactory.get().getDataModel().sendMessage(conversationKey, message.toString());
+            AppFactory.get()
+                    .getDataModel()
+                    .replyConversation(accountId, conversationKey, message.toString());
         }
     }
 
