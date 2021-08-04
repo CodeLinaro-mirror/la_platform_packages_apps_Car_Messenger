@@ -76,6 +76,17 @@ public class UserAccountLiveData extends LiveData<UserAccountChangeList> {
         Context context = AppFactory.get().getContext();
         mSubscriptionManager = context.getSystemService(SubscriptionManager.class);
         mSubscriptionManager.addOnSubscriptionsChangedListener(mOnChangeListener);
+        loadValue();
+    }
+
+    /**
+     * Refresh the user accounts. Updates listeners if a change is found. Useful to call when
+     * something occurs that indicates a change in accounts, such as empty messages. This is useful
+     * as there are occasions when the subscription on change listener is not called after a
+     * subscription is deleted.
+     */
+    public void refresh() {
+        loadValue();
     }
 
     /** Gets the instance of {@link UserAccountLiveData} */
@@ -87,13 +98,6 @@ public class UserAccountLiveData extends LiveData<UserAccountChangeList> {
         return sInstance;
     }
 
-    @Override
-    protected void onActive() {
-        if (getValue() == null) {
-            loadValue();
-        }
-    }
-
     private void loadValue() {
         List<UserAccount> accounts =
                 getNullSafeSubscriptionInfoList().stream()
@@ -101,7 +105,10 @@ public class UserAccountLiveData extends LiveData<UserAccountChangeList> {
                                 it -> {
                                     int subscriptionId = it.getSubscriptionId();
                                     String iccId = it.getIccId();
-                                    String displayName = it.getDisplayName().toString();
+                                    String displayName =
+                                            it.getDisplayName() != null
+                                                    ? it.getDisplayName().toString()
+                                                    : "";
                                     return new UserAccount(
                                             subscriptionId, displayName, iccId, Instant.now());
                                 })
